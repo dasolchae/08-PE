@@ -823,7 +823,7 @@ function doGet(e) {
                 <h3 class="font-display font-extrabold text-yellow-900 text-xl flex items-center gap-2">
                     <i class="fa-solid fa-certificate text-yellow-500"></i> Certificate of Completion
                 </h3>
-                <p class="text-xs text-slate-500">Enter your details to check your eligibility. You need at least <strong class="text-yellow-700">4 attendance records</strong> to generate and download the certificate.</p>
+                <p class="text-xs text-slate-500">Enter your details to check your eligibility. You need to have attended at least <strong class="text-yellow-700">4 different sessions (Session 1–5)</strong> of the 2026 3rd training (Nov–Dec) to generate and download the certificate.</p>
                 <form id="certForm" onsubmit="handleCertCheck(event)" class="grid grid-cols-1 md:grid-cols-4 gap-3">
                     <input type="text" id="certName" required placeholder="Your Name" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-yellow-500 focus:outline-none">
                     <select id="certCountry" required class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white focus:ring-2 focus:ring-yellow-500 focus:outline-none">
@@ -845,7 +845,7 @@ function doGet(e) {
                         <option value="Zimbabwe">Zimbabwe</option>
                         <option value="Other">Other Country</option>
                     </select>
-                    <input type="text" id="certSchool" required placeholder="School / Organization" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-yellow-500 focus:outline-none">
+                    <input type="text" id="certSchool" placeholder="School / Organization (optional)" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-yellow-500 focus:outline-none">
                     <button type="submit" class="bg-yellow-600 hover:bg-yellow-700 text-white text-sm font-bold px-4 py-2.5 rounded-xl transition-all shadow-md flex items-center justify-center gap-2">
                         <i class="fa-solid fa-magnifying-glass"></i> Check & Generate
                     </button>
@@ -1171,7 +1171,7 @@ function doGet(e) {
                 <h3 id="renderCertName" class="absolute w-full text-center text-[38px] font-bold text-slate-900 font-sans tracking-wide" style="top: 44%;">Name Placeholder</h3>
                 
                 <!-- 소속 학교/기관 렌더링 (위에서부터 약 55% 지점에 배치) -->
-                <p class="absolute w-full text-center text-[18px] text-slate-800 font-serif" style="top: 55%;">
+                <p id="renderCertSchoolLine" class="absolute w-full text-center text-[18px] text-slate-800 font-serif" style="top: 55%;">
                     <span class="italic mr-1 text-slate-600">from</span> <span id="renderCertSchool" class="font-bold text-slate-900">School Placeholder</span>
                 </p>
             </div>
@@ -1333,6 +1333,7 @@ function doGet(e) {
         async function fetchGoogleSheetData() {
             try {
                 const response = await fetch(SCRIPT_URL);
+                if (!response.ok) throw new Error('HTTP ' + response.status);
                 const data = await response.json();
                 if (Array.isArray(data) && data.length > 0) {
                     const fetchedAttendance = [];
@@ -1372,8 +1373,10 @@ function doGet(e) {
                         renderAdminDashboard();
                     }
                 }
+                return true;
             } catch (error) {
                 console.error('Fetching from Google Sheets failed (using local data):', error);
+                return false;
             }
         }
 
@@ -1633,133 +1636,203 @@ function doGet(e) {
 
         // ============================================
         // 수료증(Certificate) 로직
+        // 기준: Google Sheet "1_2 attendance_teacher" 와 동일한 규칙
+        //  1) 사람 = 이름 + 국가 (학교는 식별 키에 넣지 않음 → 학교 표기가 달라도 한 명으로 합산)
+        //  2) 대상 기수 = 2026 3rd (Nov~Dec 세션만). 2nd(Aug~Sep) 출석은 합산하지 않음
+        //  3) Session 1~5 중 서로 다른 세션 수 >= 4 (Townhall 제외, Live/Catch-up 중복은 1회로 계산)
         // ============================================
+        const CERT_MIN_SESSIONS = 4;
+        const CERT_COHORT_START = /^\s*(nov|dec)/i;   // "Nov 7 (Sat) - Session 1 ..." 처럼 세션 문자열의 '월'로 기수 판별
+        let certCandidates = [];
+
+        function normText(s) {
+            return String(s || '')
+                .normalize('NFKC')
+                .replace(/[\u2018\u2019\u02BC`\u00B4]/g, "'")
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+        }
+
+        function escapeHtml(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+        }
+
+        function mostFrequent(values) {
+            const freq = {};
+            values.forEach(v => { const t = String(v || '').replace(/\s+/g, ' ').trim(); if (t) freq[t] = (freq[t] || 0) + 1; });
+            return Object.keys(freq).sort((a, b) => freq[b] - freq[a])[0] || '';
+        }
+
+        function toDisplayName(raw) {
+            if (!raw) return raw;
+            // 전부 소문자/대문자면 Title Case, 그 외에는 단어 첫 글자만 대문자로 (McDonald 등 기존 대문자는 유지)
+            const base = (raw === raw.toLowerCase() || raw === raw.toUpperCase()) ? raw.toLowerCase() : raw;
+            return base.replace(/(^|[\s-])(\S)/g, (m, p, c) => p + c.toUpperCase());
+        }
+
+        // attendance 배열 → 수료 대상 후보(이름+국가 단위)별 3rd 기수 출석 세션 집계
+        function computeCertPeople(attendance) {
+            const map = {};
+            (attendance || []).forEach(a => {
+                const sessionText = String(a.session || '');
+                if (!CERT_COHORT_START.test(sessionText)) return;          // 2nd cohort(Aug/Sep) 및 기타 제외
+                const m = sessionText.match(/Session\s*([1-5])/i);
+                if (!m) return;                                            // Townhall 등 제외
+                const name = normText(a.name), country = normText(a.country);
+                if (!name || !country) return;
+                const key = name + '|' + country;
+                if (!map[key]) map[key] = { nameKey: name, country, tokens: name.split(' '), sessions: new Set(), names: [], schools: [] };
+                map[key].sessions.add(parseInt(m[1], 10));
+                map[key].names.push(a.name);
+                map[key].schools.push(a.school);
+            });
+            return Object.values(map);
+        }
+
+        // 1) 이름 완전 일치(+국가)  2) 없으면 '2단어 이상' 입력한 단어가 모두 포함된 사람이 딱 1명일 때만 허용 (일부 이름만으로 타인 조회 방지)
+        function findCertPeople(people, nameInput, countryInput) {
+            const q = normText(nameInput), c = normText(countryInput);
+            const exact = people.filter(p => p.nameKey === q && p.country === c);
+            if (exact.length) return { hits: exact, ambiguous: false };
+            const tokens = q.split(' ').filter(Boolean);
+            const loose = people.filter(p => p.country === c && tokens.length >= 2 && tokens.every(t => p.tokens.includes(t)));
+            if (loose.length === 1) return { hits: loose, ambiguous: false };
+            return { hits: [], ambiguous: loose.length > 1 };
+        }
+
         async function handleCertCheck(e) {
             e.preventDefault();
-            const name = document.getElementById('certName').value.trim().toLowerCase();
-            const country = document.getElementById('certCountry').value;
-            const school = document.getElementById('certSchool').value.trim().toLowerCase();
-            
-            const matchingAtt = appData.attendance.filter(a => 
-                (a.name || '').toLowerCase().includes(name) && 
-                a.country === country && 
-                (a.school || '').toLowerCase().includes(school)
-            );
-            
+            const nameInput = document.getElementById('certName').value;
+            const countryInput = document.getElementById('certCountry').value;
+            const schoolInput = document.getElementById('certSchool').value.trim();
+
+            const submitBtn = e.target.querySelector('button[type="submit"]');
+            const originalBtn = submitBtn.innerHTML;
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Checking...';
+
             const container = document.getElementById('certResultContainer');
             container.classList.remove('hidden');
 
-            if (matchingAtt.length === 0) {
-                container.innerHTML = `
-                    <div class="bg-rose-50 border border-rose-200 p-5 rounded-2xl">
-                        <h4 class="text-rose-900 font-bold text-base flex items-center gap-2">
-                            <i class="fa-solid fa-circle-xmark text-rose-600 text-xl"></i> No Records Found
-                        </h4>
-                        <p class="text-xs text-rose-700 mt-1.5 leading-relaxed">
-                            Could not find any attendance records matching your search.
-                        </p>
-                    </div>
-                `;
-                return;
-            }
-
-            const usersMap = {};
-            matchingAtt.forEach(a => {
-                const normName = (a.name || '').trim().toLowerCase();
-                const normSchool = (a.school || '').trim().toLowerCase();
-                const key = `${normName}|${a.country}|${normSchool}`;
-                
-                if (!usersMap[key]) {
-                    usersMap[key] = { 
-                        name: (a.name || '').trim(), 
-                        school: (a.school || '').trim(), 
-                        uniqueSessions: new Set() 
-                    };
+            try {
+                // 항상 최신 시트 데이터로 판정 (localStorage 에 남은 오래된/미동기화 기록으로 발급되지 않도록)
+                const synced = await fetchGoogleSheetData();
+                if (!synced) {
+                    container.innerHTML = `
+                        <div class="bg-amber-50 border border-amber-200 p-5 rounded-2xl">
+                            <h4 class="text-amber-900 font-bold text-base flex items-center gap-2">
+                                <i class="fa-solid fa-triangle-exclamation text-amber-600 text-xl"></i> Could not load attendance data
+                            </h4>
+                            <p class="text-xs text-amber-800 mt-1.5 leading-relaxed">Please check your internet connection and try again in a moment.</p>
+                        </div>`;
+                    return;
                 }
-                
-                // 'Session 1' ~ 'Session 5' 패턴만 추출하여 Set에 추가 (Live, Catch-up 중복 제거)
-                const sessionMatch = (a.session || '').match(/Session\s*[1-5]/i);
-                if (sessionMatch) {
-                    usersMap[key].uniqueSessions.add(sessionMatch[0].toLowerCase());
-                }
-            });
 
-            const users = Object.values(usersMap);
-            
-            container.innerHTML = users.map(u => {
-                const uniqueCount = u.uniqueSessions.size;
-                
-                if (uniqueCount >= 4) {
-                    const safeName = u.name.replace(/'/g, "\\'");
-                    const safeSchool = u.school.replace(/'/g, "\\'");
-                    return `
-                        <div class="bg-emerald-50 border border-emerald-200 p-5 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 mb-3">
-                            <div>
-                                <h4 class="text-emerald-900 font-bold text-base flex items-center gap-2">
-                                    <i class="fa-solid fa-circle-check text-emerald-600 text-xl"></i> Eligible: ${u.name}
-                                </h4>
-                                <p class="text-xs text-emerald-700 mt-1.5 leading-relaxed">
-                                    Unique Sessions Attended: <strong>${uniqueCount}</strong> / 5<br>
-                                    You are officially eligible for the Certificate of Completion.
-                                </p>
-                            </div>
-                            <button type="button" onclick="downloadCertificate(event, '${safeName}', '${safeSchool}')" class="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-6 rounded-xl text-sm flex items-center justify-center gap-2 shadow-md transition-all whitespace-nowrap">
-                                <i class="fa-solid fa-file-pdf"></i> Download
-                            </button>
-                        </div>
-                    `;
-                } else {
+                const people = computeCertPeople(appData.attendance);
+                const { hits, ambiguous } = findCertPeople(people, nameInput, countryInput);
+
+                if (hits.length === 0) {
+                    container.innerHTML = `
+                        <div class="bg-rose-50 border border-rose-200 p-5 rounded-2xl">
+                            <h4 class="text-rose-900 font-bold text-base flex items-center gap-2">
+                                <i class="fa-solid fa-circle-xmark text-rose-600 text-xl"></i> No Records Found
+                            </h4>
+                            <p class="text-xs text-rose-700 mt-1.5 leading-relaxed">
+                                ${ambiguous
+                                    ? 'More than one participant matches this name. Please enter your full name exactly as you registered it.'
+                                    : 'Could not find 2026 3rd cohort (Nov–Dec) attendance under this name and country. Please enter your full name exactly as used in the attendance form.'}
+                            </p>
+                        </div>`;
+                    return;
+                }
+
+                certCandidates = [];
+                container.innerHTML = hits.map(p => {
+                    const count = p.sessions.size;
+                    const attended = [1, 2, 3, 4, 5].map(n => `
+                        <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${p.sessions.has(n) ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-400'}">S${n}</span>`).join(' ');
+                    const displayName = toDisplayName(mostFrequent(p.names));
+                    const displaySchool = schoolInput || mostFrequent(p.schools);
+
+                    if (count >= CERT_MIN_SESSIONS) {
+                        const idx = certCandidates.push({ name: displayName, school: displaySchool }) - 1;
+                        return `
+                            <div class="bg-emerald-50 border border-emerald-200 p-5 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 mb-3">
+                                <div>
+                                    <h4 class="text-emerald-900 font-bold text-base flex items-center gap-2">
+                                        <i class="fa-solid fa-circle-check text-emerald-600 text-xl"></i> Eligible: ${escapeHtml(displayName)}
+                                    </h4>
+                                    <p class="text-xs text-emerald-700 mt-1.5 leading-relaxed">
+                                        Sessions attended (2026 3rd): <strong>${count}</strong> / 5<br>
+                                        <span class="inline-flex gap-1 mt-1">${attended}</span><br>
+                                        You are officially eligible for the Certificate of Completion.
+                                    </p>
+                                </div>
+                                <button type="button" onclick="downloadCertificate(this, ${idx})" class="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-6 rounded-xl text-sm flex items-center justify-center gap-2 shadow-md transition-all whitespace-nowrap">
+                                    <i class="fa-solid fa-file-pdf"></i> Download
+                                </button>
+                            </div>`;
+                    }
                     return `
                         <div class="bg-rose-50 border border-rose-200 p-5 rounded-2xl mb-3">
                             <h4 class="text-rose-900 font-bold text-base flex items-center gap-2">
-                                <i class="fa-solid fa-circle-xmark text-rose-600 text-xl"></i> Not Eligible: ${u.name}
+                                <i class="fa-solid fa-circle-xmark text-rose-600 text-xl"></i> Not Eligible: ${escapeHtml(displayName)}
                             </h4>
                             <p class="text-xs text-rose-700 mt-1.5 leading-relaxed">
-                                You currently have attended <strong>${uniqueCount}</strong> unique session(s). You need at least <strong>4 unique sessions</strong> (between Session 1~5) to generate the certificate.
+                                You have attended <strong>${count}</strong> of the 2026 3rd cohort sessions (Session 1–5).
+                                <span class="inline-flex gap-1 ml-1">${attended}</span><br>
+                                You need at least <strong>${CERT_MIN_SESSIONS} different sessions</strong> to generate the certificate.
                             </p>
-                        </div>
-                    `;
-                }
-            }).join('');
+                        </div>`;
+                }).join('');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = originalBtn;
+            }
         }
 
-        async function downloadCertificate(event, name, school) {
+        async function downloadCertificate(btn, idx) {
+            const person = certCandidates[idx];
+            if (!person) return;
+            const originalText = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating...';
             try {
-                const btn = event.currentTarget;
-                const originalText = btn.innerHTML;
-                btn.disabled = true;
-                btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating...';
                 showToast('Generating certificate. Please wait...', 'success');
 
-                document.getElementById('renderCertName').textContent = name;
-                document.getElementById('renderCertSchool').textContent = school;
+                const nameEl = document.getElementById('renderCertName');
+                const schoolEl = document.getElementById('renderCertSchool');
+                nameEl.textContent = person.name;
+                nameEl.style.fontSize = person.name.length > 32 ? '26px' : person.name.length > 24 ? '32px' : '';
+                schoolEl.textContent = person.school;
+                document.getElementById('renderCertSchoolLine').style.display = person.school ? '' : 'none';
 
                 const template = document.getElementById('certificateTemplate');
-                
-                const canvas = await html2canvas(template, {
-                    scale: 2, 
-                    useCORS: true,
-                    backgroundColor: '#ffffff'
-                });
-                
+
+                // 배경 이미지/폰트 로딩이 끝난 뒤 캡처 (로딩 전 캡처 시 흰 배경 PDF 방지)
+                const bg = template.querySelector('img');
+                if (bg && !bg.complete) {
+                    await new Promise(res => { bg.onload = res; bg.onerror = res; });
+                }
+                if (bg && bg.naturalWidth === 0) throw new Error('Certificate background image failed to load');
+                if (document.fonts && document.fonts.ready) await document.fonts.ready;
+
+                const canvas = await html2canvas(template, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
                 const imgData = canvas.toDataURL('image/png');
-                
+
                 const { jsPDF } = window.jspdf;
-                const pdf = new jsPDF({
-                    orientation: 'landscape',
-                    unit: 'px',
-                    format: [850, 600]
-                });
-                
+                const pdf = new jsPDF({ orientation: 'landscape', unit: 'px', format: [850, 600] });
                 pdf.addImage(imgData, 'PNG', 0, 0, 850, 600);
-                pdf.save(`HWPL_Certificate_${name.replace(/\s+/g, '_')}.pdf`);
-                
-                btn.innerHTML = originalText;
-                btn.disabled = false;
+                pdf.save(`HWPL_Certificate_${person.name.replace(/[^\p{L}\p{N}]+/gu, '_')}.pdf`);
+
                 showToast('Certificate downloaded successfully!', 'success');
             } catch (error) {
                 console.error('PDF Generation Error:', error);
                 showToast('Failed to download certificate.', 'error');
+            } finally {
+                btn.innerHTML = originalText;
+                btn.disabled = false;
             }
         }
 
