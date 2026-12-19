@@ -12,7 +12,6 @@
     
     <!-- PDF Generation Libraries -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 
     <script>
         tailwind.config = {
@@ -1159,18 +1158,7 @@ function doGet(e) {
 
     </main>
 
-    <!-- 수료증 렌더링용 숨겨진 템플릿 (화면 밖으로 배치하여 사용자는 보지 못하게 함) -->
-    <div id="certificateTemplateWrapper" style="position: absolute; left: -9999px; top: -9999px;">
-        <div id="certificateTemplate" style="position:relative; width:850px; height:600px; background:#fff; overflow:hidden; text-align:center;">
-            <img src="Certificate_PE.png" alt="Certificate Background" crossorigin="anonymous" style="position:absolute; left:0; top:0; width:100%; height:100%; object-fit:cover;" />
-            <!-- 배경 이미지에 문구/서명이 이미 있으므로 '이름'만 중앙(세로 52.4%)에 오버레이 -->
-            <div id="renderCertName" style="position:absolute; left:0; width:100%; top:52.4%; transform:translateY(-50%); text-align:center; white-space:nowrap; font-family:'Alegreya', serif; font-weight:700; font-size:48px; line-height:1.1; color:#0c2252;">
-                <span id="renderCertNameText" style="display:inline-block;">Name Placeholder</span>
-            </div>
-        </div>
-    </div>
-
-    <script> 
+        <script> 
         // 새롭게 배포된 구글 앱스 스크립트 웹앱 URL입니다.
         const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzheI3nY8OyYdX3UaWP-Pm5z9i8cY2n0arvpHKxJPePiXWroYTYltiSd1mrMQtoexiv/exec';
 
@@ -1782,6 +1770,24 @@ function doGet(e) {
             }
         }
 
+        // 수료증 레이아웃 (850x600 기준 좌표, 실제 캔버스는 2배 해상도)
+        const CERT_W = 850, CERT_H = 600, CERT_SCALE = 2;
+        const CERT_NAME_BASELINE_Y = 329;   // 이름 글자 '바닥선' 위치(px). 금색 밑줄(약 346px)보다 위. 위/아래로 옮기려면 이 값만 조정
+        const CERT_NAME_MAX_WIDTH = 640;
+        const CERT_NAME_FONT_SIZE = 48;
+        const CERT_NAME_COLOR = '#0c2252';
+
+        function loadCertBackground() {
+            return new Promise((resolve, reject) => {
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error('Certificate background image failed to load'));
+                img.src = 'Certificate_PE.png';
+            });
+        }
+
+        // html2canvas 없이 캔버스에 직접 그림 → 브라우저/OS 가 달라도 이름 위치가 항상 동일
         async function downloadCertificate(btn, idx) {
             const person = certCandidates[idx];
             if (!person) return;
@@ -1791,35 +1797,33 @@ function doGet(e) {
             try {
                 showToast('Generating certificate. Please wait...', 'success');
 
-                const nameEl = document.getElementById('renderCertName');
-                const nameText = document.getElementById('renderCertNameText');
-                nameText.textContent = person.name;
+                if (document.fonts && document.fonts.load) await document.fonts.load(`700 ${CERT_NAME_FONT_SIZE}px "Alegreya"`, person.name);
+                const bg = await loadCertBackground();
 
-                // Alegreya 폰트 로딩 후 캡처 + 이름이 길면 폭(640px)에 맞게 글자 크기 자동 축소
-                if (document.fonts && document.fonts.load) await document.fonts.load('700 48px "Alegreya"', person.name);
-                let fontSize = 48;
-                nameEl.style.fontSize = fontSize + 'px';
-                while (nameText.getBoundingClientRect().width > 640 && fontSize > 22) {
+                const canvas = document.createElement('canvas');
+                canvas.width = CERT_W * CERT_SCALE;
+                canvas.height = CERT_H * CERT_SCALE;
+                const ctx = canvas.getContext('2d');
+                ctx.scale(CERT_SCALE, CERT_SCALE);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, CERT_W, CERT_H);
+                ctx.drawImage(bg, 0, 0, CERT_W, CERT_H);
+
+                // 이름: 가운데 정렬, 폭 초과 시 글자 크기 자동 축소
+                let fontSize = CERT_NAME_FONT_SIZE;
+                ctx.font = `700 ${fontSize}px "Alegreya", serif`;
+                while (ctx.measureText(person.name).width > CERT_NAME_MAX_WIDTH && fontSize > 22) {
                     fontSize -= 1;
-                    nameEl.style.fontSize = fontSize + 'px';
+                    ctx.font = `700 ${fontSize}px "Alegreya", serif`;
                 }
-
-                const template = document.getElementById('certificateTemplate');
-
-                // 배경 이미지/폰트 로딩이 끝난 뒤 캡처 (로딩 전 캡처 시 흰 배경 PDF 방지)
-                const bg = template.querySelector('img');
-                if (bg && !bg.complete) {
-                    await new Promise(res => { bg.onload = res; bg.onerror = res; });
-                }
-                if (bg && bg.naturalWidth === 0) throw new Error('Certificate background image failed to load');
-                if (document.fonts && document.fonts.ready) await document.fonts.ready;
-
-                const canvas = await html2canvas(template, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-                const imgData = canvas.toDataURL('image/png');
+                ctx.fillStyle = CERT_NAME_COLOR;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'alphabetic';
+                ctx.fillText(person.name, CERT_W / 2, CERT_NAME_BASELINE_Y);
 
                 const { jsPDF } = window.jspdf;
-                const pdf = new jsPDF({ orientation: 'landscape', unit: 'px', format: [850, 600] });
-                pdf.addImage(imgData, 'PNG', 0, 0, 850, 600);
+                const pdf = new jsPDF({ orientation: 'landscape', unit: 'px', format: [CERT_W, CERT_H] });
+                pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, CERT_W, CERT_H);
                 pdf.save(`HWPL_Certificate_${person.name.replace(/[^\p{L}\p{N}]+/gu, '_')}.pdf`);
 
                 showToast('Certificate downloaded successfully!', 'success');
