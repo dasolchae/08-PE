@@ -7,7 +7,7 @@
 
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@600;700;800;900&family=Playfair+Display:ital,wght@1,600;1,700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@600;700;800;900&family=Playfair+Display:ital,wght@1,600;1,700&family=Alegreya:wght@700;800&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
     <!-- PDF Generation Libraries -->
@@ -1161,19 +1161,11 @@ function doGet(e) {
 
     <!-- 수료증 렌더링용 숨겨진 템플릿 (화면 밖으로 배치하여 사용자는 보지 못하게 함) -->
     <div id="certificateTemplateWrapper" style="position: absolute; left: -9999px; top: -9999px;">
-        <div id="certificateTemplate" class="w-[850px] h-[600px] bg-white relative overflow-hidden text-center shadow-2xl">
-            <!-- Github에 업로드된 수료증 배경 이미지 적용 -->
-            <img src="Certificate_PE.png" alt="Certificate Background" class="absolute inset-0 w-full h-full object-cover z-0" crossorigin="anonymous" />
-            
-            <!-- 배경 이미지에 이미 텍스트가 있으므로, HTML에서는 오직 '이름'과 '학교'만 절대 위치로 오버레이 합니다. -->
-            <div class="relative z-10 w-full h-full">
-                <!-- 수료자 이름 렌더링 (위에서부터 약 44% 지점에 배치) -->
-                <h3 id="renderCertName" class="absolute w-full text-center text-[38px] font-bold text-slate-900 font-sans tracking-wide" style="top: 44%;">Name Placeholder</h3>
-                
-                <!-- 소속 학교/기관 렌더링 (위에서부터 약 55% 지점에 배치) -->
-                <p id="renderCertSchoolLine" class="absolute w-full text-center text-[18px] text-slate-800 font-serif" style="top: 55%;">
-                    <span class="italic mr-1 text-slate-600">from</span> <span id="renderCertSchool" class="font-bold text-slate-900">School Placeholder</span>
-                </p>
+        <div id="certificateTemplate" style="position:relative; width:850px; height:600px; background:#fff; overflow:hidden; text-align:center;">
+            <img src="Certificate_PE.png" alt="Certificate Background" crossorigin="anonymous" style="position:absolute; left:0; top:0; width:100%; height:100%; object-fit:cover;" />
+            <!-- 배경 이미지에 문구/서명이 이미 있으므로 '이름'만 중앙(세로 52.4%)에 오버레이 -->
+            <div id="renderCertName" style="position:absolute; left:0; width:100%; top:52.4%; transform:translateY(-50%); text-align:center; white-space:nowrap; font-family:'Alegreya', serif; font-weight:700; font-size:48px; line-height:1.1; color:#0c2252;">
+                <span id="renderCertNameText" style="display:inline-block;">Name Placeholder</span>
             </div>
         </div>
     </div>
@@ -1683,10 +1675,9 @@ function doGet(e) {
                 const name = normText(a.name), country = normText(a.country);
                 if (!name || !country) return;
                 const key = name + '|' + country;
-                if (!map[key]) map[key] = { nameKey: name, country, tokens: name.split(' '), sessions: new Set(), names: [], schools: [] };
+                if (!map[key]) map[key] = { nameKey: name, country, tokens: name.split(' '), sessions: new Set(), names: [] };
                 map[key].sessions.add(sessionNo);
                 map[key].names.push(a.name);
-                map[key].schools.push(a.school);
             });
             return Object.values(map);
         }
@@ -1706,7 +1697,6 @@ function doGet(e) {
             e.preventDefault();
             const nameInput = document.getElementById('certName').value;
             const countryInput = document.getElementById('certCountry').value;
-            const schoolInput = document.getElementById('certSchool').value.trim();
 
             const submitBtn = e.target.querySelector('button[type="submit"]');
             const originalBtn = submitBtn.innerHTML;
@@ -1754,10 +1744,9 @@ function doGet(e) {
                     const attended = [1, 2, 3, 4, 5, 6].map(n => `
                         <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${p.sessions.has(n) ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-400'}">${n === 6 ? 'TH' : 'S' + n}</span>`).join(' ');
                     const displayName = toDisplayName(mostFrequent(p.names));
-                    const displaySchool = schoolInput || mostFrequent(p.schools);
 
                     if (count >= CERT_MIN_SESSIONS) {
-                        const idx = certCandidates.push({ name: displayName, school: displaySchool }) - 1;
+                        const idx = certCandidates.push({ name: displayName }) - 1;
                         return `
                             <div class="bg-emerald-50 border border-emerald-200 p-5 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 mb-3">
                                 <div>
@@ -1803,11 +1792,17 @@ function doGet(e) {
                 showToast('Generating certificate. Please wait...', 'success');
 
                 const nameEl = document.getElementById('renderCertName');
-                const schoolEl = document.getElementById('renderCertSchool');
-                nameEl.textContent = person.name;
-                nameEl.style.fontSize = person.name.length > 32 ? '26px' : person.name.length > 24 ? '32px' : '';
-                schoolEl.textContent = person.school;
-                document.getElementById('renderCertSchoolLine').style.display = person.school ? '' : 'none';
+                const nameText = document.getElementById('renderCertNameText');
+                nameText.textContent = person.name;
+
+                // Alegreya 폰트 로딩 후 캡처 + 이름이 길면 폭(640px)에 맞게 글자 크기 자동 축소
+                if (document.fonts && document.fonts.load) await document.fonts.load('700 48px "Alegreya"', person.name);
+                let fontSize = 48;
+                nameEl.style.fontSize = fontSize + 'px';
+                while (nameText.getBoundingClientRect().width > 640 && fontSize > 22) {
+                    fontSize -= 1;
+                    nameEl.style.fontSize = fontSize + 'px';
+                }
 
                 const template = document.getElementById('certificateTemplate');
 
