@@ -822,7 +822,7 @@ function doGet(e) {
                 <h3 class="font-display font-extrabold text-yellow-900 text-xl flex items-center gap-2">
                     <i class="fa-solid fa-certificate text-yellow-500"></i> Certificate of Completion
                 </h3>
-                <p class="text-xs text-slate-500">Enter your details to check your eligibility. You need to have attended at least <strong class="text-yellow-700">4 different sessions (Session 1–5 or Townhall)</strong> of the 2026 3rd training (Nov–Dec) to generate and download the certificate.</p>
+                <p class="text-xs text-slate-500">Enter your details to check your eligibility. You need to have attended at least <strong class="text-yellow-700">4 different sessions</strong> within the same training cohort: <strong class="text-yellow-700">2026 2nd (Aug–Sep, Session 1–5)</strong> or <strong class="text-yellow-700">2026 3rd (Nov–Dec, Session 1–5 or Townhall)</strong>. Sessions from different cohorts are not added together.</p>
                 <form id="certForm" onsubmit="handleCertCheck(event)" class="grid grid-cols-1 md:grid-cols-4 gap-3">
                     <input type="text" id="certName" required placeholder="Your Name" class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm focus:ring-2 focus:ring-yellow-500 focus:outline-none">
                     <select id="certCountry" required class="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm bg-white focus:ring-2 focus:ring-yellow-500 focus:outline-none">
@@ -1618,11 +1618,16 @@ function doGet(e) {
         // 수료증(Certificate) 로직
         // 기준: Google Sheet "1_2 attendance_teacher" 와 동일한 규칙
         //  1) 사람 = 이름 + 국가 (학교는 식별 키에 넣지 않음 → 학교 표기가 달라도 한 명으로 합산)
-        //  2) 대상 기수 = 2026 3rd (Nov~Dec 세션만). 2nd(Aug~Sep) 출석은 합산하지 않음
-        //  3) Session 1~5 + Townhall(=6번째 세션) 중 서로 다른 세션 수 >= 4 (같은 세션 중복 제출/Live/Catch-up 은 1회로 계산)
+        //  2) 기수별로 따로 판정 (2nd = Aug~Sep, 3rd = Nov~Dec). 서로 다른 기수의 출석은 합산하지 않음
+        //  3) 같은 기수 안에서 서로 다른 세션 수 >= 4 (같은 세션 중복 제출/Live/Catch-up 은 1회로 계산)
+        //     2nd = Session 1~5, 3rd = Session 1~5 + Townhall(=6번째 세션)
         // ============================================
         const CERT_MIN_SESSIONS = 4;
-        const CERT_COHORT_START = /^\s*(nov|dec)/i;   // "Nov 7 (Sat) - Session 1 ..." 처럼 세션 문자열의 '월'로 기수 판별
+        // start: "Nov 7 (Sat) - Session 1 ..." 처럼 세션 문자열의 '월'로 기수 판별 / sessions: 해당 기수의 세션 번호 (6 = Townhall)
+        const CERT_COHORTS = [
+            { id: '2026_3rd', label: '2026 3rd', start: /^\s*(nov|dec)/i, sessions: [1, 2, 3, 4, 5, 6], sessionText: 'Session 1–5 + Townhall' },
+            { id: '2026_2nd', label: '2026 2nd', start: /^\s*(aug|sep)/i, sessions: [1, 2, 3, 4, 5], sessionText: 'Session 1–5' }
+        ];
         let certCandidates = [];
 
         function normText(s) {
@@ -1651,15 +1656,15 @@ function doGet(e) {
             return base.replace(/(^|[\s-])(\S)/g, (m, p, c) => p + c.toUpperCase());
         }
 
-        // attendance 배열 → 수료 대상 후보(이름+국가 단위)별 3rd 기수 출석 세션 집계
-        function computeCertPeople(attendance) {
+        // attendance 배열 → 수료 대상 후보(이름+국가 단위)별로 지정한 기수의 출석 세션 집계
+        function computeCertPeople(attendance, cohort) {
             const map = {};
             (attendance || []).forEach(a => {
                 const sessionText = String(a.session || '');
-                if (!CERT_COHORT_START.test(sessionText)) return;          // 2nd cohort(Aug/Sep) 및 기타 제외
+                if (!cohort.start.test(sessionText)) return;          // 다른 기수 및 기타 제외
                 const m = sessionText.match(/Session\s*([1-5])/i);
                 const sessionNo = m ? parseInt(m[1], 10) : (/townhall/i.test(sessionText) ? 6 : 0);   // 6 = Townhall
-                if (!sessionNo) return;
+                if (!cohort.sessions.includes(sessionNo)) return;
                 const name = normText(a.name), country = normText(a.country);
                 if (!name || !country) return;
                 const key = name + '|' + country;
@@ -1708,8 +1713,14 @@ function doGet(e) {
                     return;
                 }
 
-                const people = computeCertPeople(appData.attendance);
-                const { hits, ambiguous } = findCertPeople(people, nameInput, countryInput);
+                // 기수마다 독립적으로 조회 → 해당하는 기수의 결과를 모두 표시
+                const hits = [];
+                let ambiguous = false;
+                CERT_COHORTS.forEach(cohort => {
+                    const found = findCertPeople(computeCertPeople(appData.attendance, cohort), nameInput, countryInput);
+                    if (found.ambiguous) ambiguous = true;
+                    found.hits.forEach(p => hits.push({ ...p, cohort }));
+                });
 
                 if (hits.length === 0) {
                     container.innerHTML = `
@@ -1720,7 +1731,7 @@ function doGet(e) {
                             <p class="text-xs text-rose-700 mt-1.5 leading-relaxed">
                                 ${ambiguous
                                     ? 'More than one participant matches this name. Please enter your full name exactly as you registered it.'
-                                    : 'Could not find 2026 3rd cohort (Nov–Dec) attendance under this name and country. Please enter your full name exactly as used in the attendance form.'}
+                                    : 'Could not find 2026 2nd (Aug–Sep) or 3rd (Nov–Dec) cohort attendance under this name and country. Please enter your full name exactly as used in the attendance form.'}
                             </p>
                         </div>`;
                     return;
@@ -1729,12 +1740,12 @@ function doGet(e) {
                 certCandidates = [];
                 container.innerHTML = hits.map(p => {
                     const count = p.sessions.size;
-                    const attended = [1, 2, 3, 4, 5, 6].map(n => `
+                    const attended = p.cohort.sessions.map(n => `
                         <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${p.sessions.has(n) ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-400'}">${n === 6 ? 'TH' : 'S' + n}</span>`).join(' ');
                     const displayName = toDisplayName(mostFrequent(p.names));
 
                     if (count >= CERT_MIN_SESSIONS) {
-                        const idx = certCandidates.push({ name: displayName }) - 1;
+                        const idx = certCandidates.push({ name: displayName, cohortId: p.cohort.id }) - 1;
                         return `
                             <div class="bg-emerald-50 border border-emerald-200 p-5 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 mb-3">
                                 <div>
@@ -1742,9 +1753,9 @@ function doGet(e) {
                                         <i class="fa-solid fa-circle-check text-emerald-600 text-xl"></i> Eligible: ${escapeHtml(displayName)}
                                     </h4>
                                     <p class="text-xs text-emerald-700 mt-1.5 leading-relaxed">
-                                        Sessions attended (2026 3rd): <strong>${count}</strong> / 6 (Session 1–5 + Townhall)<br>
+                                        Sessions attended (${p.cohort.label}): <strong>${count}</strong> / ${p.cohort.sessions.length} (${p.cohort.sessionText})<br>
                                         <span class="inline-flex gap-1 mt-1">${attended}</span><br>
-                                        You are officially eligible for the Certificate of Completion.
+                                        You are officially eligible for the ${p.cohort.label} Certificate of Completion.
                                     </p>
                                 </div>
                                 <button type="button" onclick="downloadCertificate(this, ${idx})" class="w-full md:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 px-6 rounded-xl text-sm flex items-center justify-center gap-2 shadow-md transition-all whitespace-nowrap">
@@ -1758,7 +1769,7 @@ function doGet(e) {
                                 <i class="fa-solid fa-circle-xmark text-rose-600 text-xl"></i> Not Eligible: ${escapeHtml(displayName)}
                             </h4>
                             <p class="text-xs text-rose-700 mt-1.5 leading-relaxed">
-                                You have attended <strong>${count}</strong> of the 6 sessions (Session 1–5 + Townhall) of the 2026 3rd cohort.
+                                You have attended <strong>${count}</strong> of the ${p.cohort.sessions.length} sessions (${p.cohort.sessionText}) of the ${p.cohort.label} cohort.
                                 <span class="inline-flex gap-1 ml-1">${attended}</span><br>
                                 You need at least <strong>${CERT_MIN_SESSIONS} different sessions</strong> to generate the certificate.
                             </p>
@@ -1824,7 +1835,7 @@ function doGet(e) {
                 const { jsPDF } = window.jspdf;
                 const pdf = new jsPDF({ orientation: 'landscape', unit: 'px', format: [CERT_W, CERT_H] });
                 pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, CERT_W, CERT_H);
-                pdf.save(`HWPL_Certificate_${person.name.replace(/[^\p{L}\p{N}]+/gu, '_')}.pdf`);
+                pdf.save(`HWPL_Certificate_${person.cohortId}_${person.name.replace(/[^\p{L}\p{N}]+/gu, '_')}.pdf`);
 
                 showToast('Certificate downloaded successfully!', 'success');
             } catch (error) {
