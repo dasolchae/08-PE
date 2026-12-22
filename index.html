@@ -1101,7 +1101,7 @@ function doGet(e) {
                         <button id="tabCompletionBtn" onclick="switchAdminTab('completion')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">Participant Progress</button>
                     </div>
                     <div class="flex flex-wrap gap-2 w-full lg:w-auto">
-                        <div class="w-full sm:w-44">
+                        <div class="w-full sm:w-60">
                             <select id="adminCohortFilter" onchange="renderAdminDashboard()" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none font-bold text-teal-800">
                                 <option value="">All Cohorts (2026 2nd & 3rd)</option>
                                 <option value="2026 3rd Cohort (Nov-Dec)">2026 3rd Cohort (Nov-Dec)</option>
@@ -1116,7 +1116,29 @@ function doGet(e) {
                                 <option value="2028">2028</option>
                             </select>
                         </div>
-                        <div class="w-full sm:w-36">
+                        <!-- Participant Progress 탭 전용: 여러 개 선택 가능한 국가 / 수강 횟수 필터 -->
+                        <style>details.progress-picker > summary::-webkit-details-marker { display: none; }</style>
+                        <div id="progressFilters" class="hidden w-full sm:w-auto flex flex-wrap gap-2">
+                            <details id="progressCountryPicker" class="progress-picker relative w-full sm:w-48">
+                                <summary class="list-none cursor-pointer w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white flex items-center justify-between gap-2 hover:border-teal-500">
+                                    <span id="progressCountryLabel" class="truncate">Country: All</span><i class="fa-solid fa-chevron-down text-[10px] text-slate-500"></i>
+                                </summary>
+                                <div class="absolute left-0 z-30 mt-1 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-2">
+                                    <div id="progressCountryOptions" class="max-h-64 overflow-y-auto space-y-0.5"></div>
+                                    <button type="button" onclick="clearProgressPicks('country')" class="mt-2 w-full text-[11px] font-bold text-teal-700 hover:bg-teal-50 py-1.5 rounded-lg">Clear</button>
+                                </div>
+                            </details>
+                            <details id="progressCountPicker" class="progress-picker relative w-full sm:w-48">
+                                <summary class="list-none cursor-pointer w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white flex items-center justify-between gap-2 hover:border-teal-500">
+                                    <span id="progressCountLabel" class="truncate">Sessions Attended: All</span><i class="fa-solid fa-chevron-down text-[10px] text-slate-500"></i>
+                                </summary>
+                                <div class="absolute left-0 z-30 mt-1 w-56 bg-white border border-slate-200 rounded-xl shadow-lg p-2">
+                                    <div id="progressCountOptions" class="space-y-0.5"></div>
+                                    <button type="button" onclick="clearProgressPicks('count')" class="mt-2 w-full text-[11px] font-bold text-teal-700 hover:bg-teal-50 py-1.5 rounded-lg">Clear</button>
+                                </div>
+                            </details>
+                        </div>
+                        <div id="adminSessionFilterWrap" class="w-full sm:w-36">
                             <select id="adminSessionFilter" onchange="filterAdminTable()" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none">
                                 <option value="">All Sessions</option>
                                 <option value="Session 1">Session 1</option>
@@ -2150,9 +2172,9 @@ function doGet(e) {
             btnMis.className = tab === 'missions' ? activeClass : inactiveClass;
             btnRsvp.className = tab === 'rsvp' ? activeClass : inactiveClass;
             document.getElementById('tabCompletionBtn').className = tab === 'completion' ? activeClass : inactiveClass;
-            // 수료 현황은 사람 단위 집계라 세션 필터를 쓰지 않음
-            const sessionSel = document.getElementById('adminSessionFilter');
-            if (sessionSel) sessionSel.disabled = tab === 'completion';
+            // Participant Progress 는 사람 단위 집계라 세션 필터 대신 국가 / 수강 횟수 필터를 보여줌
+            document.getElementById('adminSessionFilterWrap').classList.toggle('hidden', tab === 'completion');
+            document.getElementById('progressFilters').classList.toggle('hidden', tab !== 'completion');
 
             if (tab === 'attendance') {
                 header.innerHTML = `
@@ -2331,6 +2353,7 @@ function doGet(e) {
                     </tr>
                 `).join('');
             } else if (currentAdminTab === 'completion') {
+                renderProgressPickers(getCompletionRows(yearFilter, cohortFilter, '', false));
                 const groups = getCompletionRows(yearFilter, cohortFilter, search);
                 const total = groups.reduce((n, g) => n + g.rows.length, 0);
                 if (total === 0) {
@@ -2366,9 +2389,62 @@ function doGet(e) {
             }
         }
 
+        // Participant Progress 의 국가 / 수강 횟수 필터 (여러 개 선택, 비어 있으면 전체)
+        const progressPicks = { country: new Set(), count: new Set() };
+
+        function toggleProgressPick(kind, value, checked) {
+            if (checked) progressPicks[kind].add(value); else progressPicks[kind].delete(value);
+            renderAdminTable();
+        }
+
+        function clearProgressPicks(kind) {
+            progressPicks[kind].clear();
+            renderAdminTable();
+        }
+
+        // 현재 년도/기수에 있는 값으로 선택지를 만들고, 사라진 값은 선택에서 뺌
+        function renderProgressPickers(baseGroups) {
+            const rows = baseGroups.flatMap(g => g.rows);
+            const countries = {}, counts = {};
+            rows.forEach(r => {
+                const k = normText(r.country);
+                if (!countries[k]) countries[k] = { label: r.country, n: 0 };
+                countries[k].n++;
+                counts[r.count] = (counts[r.count] || 0) + 1;
+            });
+            const maxSessions = Math.max(0, ...baseGroups.map(g => g.cohort.sessions.length));
+            [...progressPicks.country].forEach(k => { if (!countries[k]) progressPicks.country.delete(k); });
+            [...progressPicks.count].forEach(k => { if (+k > maxSessions) progressPicks.count.delete(k); });
+
+            const option = (kind, value, label, n) => `
+                <label class="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50 cursor-pointer text-xs ${n ? 'text-slate-700' : 'text-slate-400'}">
+                    <input type="checkbox" class="accent-teal-700" ${progressPicks[kind].has(value) ? 'checked' : ''} onchange="toggleProgressPick('${kind}', this.value, this.checked)" value="${escapeHtml(value)}">
+                    <span class="flex-1 truncate">${label}</span><span class="text-[10px] text-slate-400">${n}</span>
+                </label>`;
+            document.getElementById('progressCountryOptions').innerHTML = Object.keys(countries)
+                .sort((a, b) => countries[a].label.localeCompare(countries[b].label))
+                .map(k => option('country', k, escapeHtml(countries[k].label), countries[k].n)).join('')
+                || '<p class="p-2 text-xs text-slate-400">No countries</p>';
+            const countValues = [];
+            for (let n = maxSessions; n >= 1; n--) countValues.push(String(n));
+            document.getElementById('progressCountOptions').innerHTML = countValues
+                .map(v => option('count', v, `${v} session${v === '1' ? '' : 's'}${+v >= CERT_MIN_SESSIONS ? ' <span class="text-emerald-700 font-bold">(O)</span>' : ''}`, counts[v] || 0)).join('');
+
+            const summary = (set, all, fmt) => set.size === 0 ? all : set.size <= 2 ? [...set].map(fmt).join(', ') : `${set.size} selected`;
+            document.getElementById('progressCountryLabel').textContent = 'Country: ' + summary(progressPicks.country, 'All', k => countries[k] ? countries[k].label : k);
+            document.getElementById('progressCountLabel').textContent = 'Sessions Attended: ' + summary(progressPicks.count, 'All', v => v);
+        }
+
+        // 바깥을 누르면 열린 필터 목록 닫기
+        document.addEventListener('click', e => {
+            document.querySelectorAll('details.progress-picker[open]').forEach(d => { if (!d.contains(e.target)) d.removeAttribute('open'); });
+        });
+
         // 년도-기수별 수강자 목록 (수료증 발급과 같은 기준). 최신 기수 → 수료 가능(O) → 수강 횟수 많은 순 → 이름 순
-        function getCompletionRows(yearFilter, cohortFilter, search) {
+        // applyPicks=false 면 국가 / 수강 횟수 필터를 적용하지 않음 (필터 선택지 계산용)
+        function getCompletionRows(yearFilter, cohortFilter, search, applyPicks = true) {
             const q = (search || '').toLowerCase();
+            const pc = applyPicks ? progressPicks.country : new Set(), pn = applyPicks ? progressPicks.count : new Set();
             return CERT_COHORTS
                 .filter(c => !yearFilter || c.year === yearFilter)
                 .filter(c => !cohortFilter || cohortFilter.startsWith(c.label + ' '))
@@ -2382,6 +2458,7 @@ function doGet(e) {
                         eligible: p.sessions.size >= CERT_MIN_SESSIONS
                     }))
                     .filter(r => !q || [r.name, r.country, r.school].some(v => (v || '').toLowerCase().includes(q)))
+                    .filter(r => (!pc.size || pc.has(normText(r.country))) && (!pn.size || pn.has(String(r.count))))
                     .sort((a, b) => (b.eligible - a.eligible) || (b.count - a.count) || a.name.localeCompare(b.name));
                     return { cohort, rows };
                 });
