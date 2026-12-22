@@ -1101,14 +1101,14 @@ function doGet(e) {
                         <button id="tabCompletionBtn" onclick="switchAdminTab('completion')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">Participant Progress</button>
                     </div>
                     <div class="flex flex-wrap gap-2 w-full lg:w-auto">
-                        <div class="w-full sm:w-60">
+                        <div id="adminCohortFilterWrap" class="w-full sm:w-60">
                             <select id="adminCohortFilter" onchange="renderAdminDashboard()" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none font-bold text-teal-800">
                                 <option value="">All Cohorts (2026 2nd & 3rd)</option>
                                 <option value="2026 3rd Cohort (Nov-Dec)">2026 3rd Cohort (Nov-Dec)</option>
                                 <option value="2026 2nd Cohort (Aug-Sep)">2026 2nd Cohort (Aug-Sep)</option>
                             </select>
                         </div>
-                        <div class="w-full sm:w-28">
+                        <div id="adminYearFilterWrap" class="w-full sm:w-28">
                             <select id="adminYearFilter" onchange="renderAdminDashboard()" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none">
                                 <option value="">All Years</option>
                                 <option value="2026">2026</option>
@@ -1116,9 +1116,27 @@ function doGet(e) {
                                 <option value="2028">2028</option>
                             </select>
                         </div>
-                        <!-- Participant Progress 탭 전용: 여러 개 선택 가능한 국가 / 수강 횟수 필터 -->
+                        <!-- Participant Progress 탭 전용: 여러 개 선택 가능한 년도 / 기수 / 국가 / 수강 횟수 필터 + 엑셀 다운로드 -->
                         <style>details.progress-picker > summary::-webkit-details-marker { display: none; }</style>
                         <div id="progressFilters" class="hidden w-full sm:w-auto flex flex-wrap gap-2">
+                            <details id="progressYearPicker" class="progress-picker relative w-full sm:w-36">
+                                <summary class="list-none cursor-pointer w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white flex items-center justify-between gap-2 hover:border-teal-500">
+                                    <span id="progressYearLabel" class="truncate">Year: All</span><i class="fa-solid fa-chevron-down text-[10px] text-slate-500"></i>
+                                </summary>
+                                <div class="absolute left-0 z-30 mt-1 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-2">
+                                    <div id="progressYearOptions" class="space-y-0.5"></div>
+                                    <button type="button" onclick="clearProgressPicks('year')" class="mt-2 w-full text-[11px] font-bold text-teal-700 hover:bg-teal-50 py-1.5 rounded-lg">Clear</button>
+                                </div>
+                            </details>
+                            <details id="progressTermPicker" class="progress-picker relative w-full sm:w-36">
+                                <summary class="list-none cursor-pointer w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white flex items-center justify-between gap-2 hover:border-teal-500">
+                                    <span id="progressTermLabel" class="truncate">Cohort: All</span><i class="fa-solid fa-chevron-down text-[10px] text-slate-500"></i>
+                                </summary>
+                                <div class="absolute left-0 z-30 mt-1 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-2">
+                                    <div id="progressTermOptions" class="space-y-0.5"></div>
+                                    <button type="button" onclick="clearProgressPicks('term')" class="mt-2 w-full text-[11px] font-bold text-teal-700 hover:bg-teal-50 py-1.5 rounded-lg">Clear</button>
+                                </div>
+                            </details>
                             <details id="progressCountryPicker" class="progress-picker relative w-full sm:w-48">
                                 <summary class="list-none cursor-pointer w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white flex items-center justify-between gap-2 hover:border-teal-500">
                                     <span id="progressCountryLabel" class="truncate">Country: All</span><i class="fa-solid fa-chevron-down text-[10px] text-slate-500"></i>
@@ -1137,6 +1155,9 @@ function doGet(e) {
                                     <button type="button" onclick="clearProgressPicks('count')" class="mt-2 w-full text-[11px] font-bold text-teal-700 hover:bg-teal-50 py-1.5 rounded-lg">Clear</button>
                                 </div>
                             </details>
+                            <button type="button" onclick="exportProgressExcel()" class="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 whitespace-nowrap">
+                                <i class="fa-solid fa-file-excel"></i> Download Excel
+                            </button>
                         </div>
                         <div id="adminSessionFilterWrap" class="w-full sm:w-36">
                             <select id="adminSessionFilter" onchange="filterAdminTable()" class="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none">
@@ -2173,7 +2194,8 @@ function doGet(e) {
             btnRsvp.className = tab === 'rsvp' ? activeClass : inactiveClass;
             document.getElementById('tabCompletionBtn').className = tab === 'completion' ? activeClass : inactiveClass;
             // Participant Progress 는 사람 단위 집계라 세션 필터 대신 국가 / 수강 횟수 필터를 보여줌
-            document.getElementById('adminSessionFilterWrap').classList.toggle('hidden', tab === 'completion');
+            // 년도 / 기수도 이 탭에서는 여러 개 선택 가능한 전용 필터를 사용
+            ['adminSessionFilterWrap', 'adminCohortFilterWrap', 'adminYearFilterWrap'].forEach(id => document.getElementById(id).classList.toggle('hidden', tab === 'completion'));
             document.getElementById('progressFilters').classList.toggle('hidden', tab !== 'completion');
 
             if (tab === 'attendance') {
@@ -2353,8 +2375,8 @@ function doGet(e) {
                     </tr>
                 `).join('');
             } else if (currentAdminTab === 'completion') {
-                renderProgressPickers(getCompletionRows(yearFilter, cohortFilter, '', false));
-                const groups = getCompletionRows(yearFilter, cohortFilter, search);
+                renderProgressPickers();
+                const groups = getCompletionRows(search);
                 const total = groups.reduce((n, g) => n + g.rows.length, 0);
                 if (total === 0) {
                     tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">No participants found.</td></tr>`;
@@ -2389,8 +2411,10 @@ function doGet(e) {
             }
         }
 
-        // Participant Progress 의 국가 / 수강 횟수 필터 (여러 개 선택, 비어 있으면 전체)
-        const progressPicks = { country: new Set(), count: new Set() };
+        // Participant Progress 전용 필터 (여러 개 선택, 비어 있으면 전체)
+        const PROGRESS_YEARS = ['2026', '2027', '2028'];
+        const PROGRESS_TERMS = ['1st', '2nd', '3rd'];
+        const progressPicks = { year: new Set(), term: new Set(), country: new Set(), count: new Set() };
 
         function toggleProgressPick(kind, value, checked) {
             if (checked) progressPicks[kind].add(value); else progressPicks[kind].delete(value);
@@ -2402,17 +2426,23 @@ function doGet(e) {
             renderAdminTable();
         }
 
-        // 현재 년도/기수에 있는 값으로 선택지를 만들고, 사라진 값은 선택에서 뺌
-        function renderProgressPickers(baseGroups) {
-            const rows = baseGroups.flatMap(g => g.rows);
+        // 년도 / 기수 선택지는 고정, 국가 / 수강 횟수 선택지는 선택한 년도·기수에 있는 값으로 만들고 사라진 값은 선택에서 뺌
+        function renderProgressPickers() {
+            const all = getCompletionRows('', ['year', 'term', 'country', 'count']);
+            const scope = getCompletionRows('', ['country', 'count']);
+            const yearN = {}, termN = {};
+            all.forEach(g => {
+                yearN[g.cohort.year] = (yearN[g.cohort.year] || 0) + g.rows.length;
+                termN[g.cohort.term] = (termN[g.cohort.term] || 0) + g.rows.length;
+            });
             const countries = {}, counts = {};
-            rows.forEach(r => {
+            scope.flatMap(g => g.rows).forEach(r => {
                 const k = normText(r.country);
                 if (!countries[k]) countries[k] = { label: r.country, n: 0 };
                 countries[k].n++;
                 counts[r.count] = (counts[r.count] || 0) + 1;
             });
-            const maxSessions = Math.max(0, ...baseGroups.map(g => g.cohort.sessions.length));
+            const maxSessions = Math.max(0, ...scope.map(g => g.cohort.sessions.length));
             [...progressPicks.country].forEach(k => { if (!countries[k]) progressPicks.country.delete(k); });
             [...progressPicks.count].forEach(k => { if (+k > maxSessions) progressPicks.count.delete(k); });
 
@@ -2421,6 +2451,8 @@ function doGet(e) {
                     <input type="checkbox" class="accent-teal-700" ${progressPicks[kind].has(value) ? 'checked' : ''} onchange="toggleProgressPick('${kind}', this.value, this.checked)" value="${escapeHtml(value)}">
                     <span class="flex-1 truncate">${label}</span><span class="text-[10px] text-slate-400">${n}</span>
                 </label>`;
+            document.getElementById('progressYearOptions').innerHTML = PROGRESS_YEARS.map(y => option('year', y, y, yearN[y] || 0)).join('');
+            document.getElementById('progressTermOptions').innerHTML = PROGRESS_TERMS.map(t => option('term', t, t, termN[t] || 0)).join('');
             document.getElementById('progressCountryOptions').innerHTML = Object.keys(countries)
                 .sort((a, b) => countries[a].label.localeCompare(countries[b].label))
                 .map(k => option('country', k, escapeHtml(countries[k].label), countries[k].n)).join('')
@@ -2428,11 +2460,18 @@ function doGet(e) {
             const countValues = [];
             for (let n = maxSessions; n >= 1; n--) countValues.push(String(n));
             document.getElementById('progressCountOptions').innerHTML = countValues
-                .map(v => option('count', v, `${v} session${v === '1' ? '' : 's'}${+v >= CERT_MIN_SESSIONS ? ' <span class="text-emerald-700 font-bold">(O)</span>' : ''}`, counts[v] || 0)).join('');
+                .map(v => option('count', v, `${v} session${v === '1' ? '' : 's'}${+v >= CERT_MIN_SESSIONS ? ' <span class="text-emerald-700 font-bold">(O)</span>' : ''}`, counts[v] || 0)).join('')
+                || '<p class="p-2 text-xs text-slate-400">No sessions</p>';
 
-            const summary = (set, all, fmt) => set.size === 0 ? all : set.size <= 2 ? [...set].map(fmt).join(', ') : `${set.size} selected`;
-            document.getElementById('progressCountryLabel').textContent = 'Country: ' + summary(progressPicks.country, 'All', k => countries[k] ? countries[k].label : k);
-            document.getElementById('progressCountLabel').textContent = 'Sessions Attended: ' + summary(progressPicks.count, 'All', v => v);
+            const summary = (set, fmt = v => v, order) => {
+                if (set.size === 0) return 'All';
+                const vals = order ? order.filter(v => set.has(v)) : [...set];
+                return vals.length <= 2 ? vals.map(fmt).join(', ') : `${vals.length} selected`;
+            };
+            document.getElementById('progressYearLabel').textContent = 'Year: ' + summary(progressPicks.year, v => v, PROGRESS_YEARS);
+            document.getElementById('progressTermLabel').textContent = 'Cohort: ' + summary(progressPicks.term, v => v, PROGRESS_TERMS);
+            document.getElementById('progressCountryLabel').textContent = 'Country: ' + summary(progressPicks.country, k => countries[k] ? countries[k].label : k);
+            document.getElementById('progressCountLabel').textContent = 'Sessions Attended: ' + summary(progressPicks.count, v => v, countValues);
         }
 
         // 바깥을 누르면 열린 필터 목록 닫기
@@ -2441,13 +2480,13 @@ function doGet(e) {
         });
 
         // 년도-기수별 수강자 목록 (수료증 발급과 같은 기준). 최신 기수 → 수료 가능(O) → 수강 횟수 많은 순 → 이름 순
-        // applyPicks=false 면 국가 / 수강 횟수 필터를 적용하지 않음 (필터 선택지 계산용)
-        function getCompletionRows(yearFilter, cohortFilter, search, applyPicks = true) {
+        // ignore: 적용하지 않을 필터 (필터 선택지 계산용)
+        function getCompletionRows(search, ignore = []) {
             const q = (search || '').toLowerCase();
-            const pc = applyPicks ? progressPicks.country : new Set(), pn = applyPicks ? progressPicks.count : new Set();
+            const pick = kind => ignore.includes(kind) ? new Set() : progressPicks[kind];
+            const py = pick('year'), pt = pick('term'), pc = pick('country'), pn = pick('count');
             return CERT_COHORTS
-                .filter(c => !yearFilter || c.year === yearFilter)
-                .filter(c => !cohortFilter || cohortFilter.startsWith(c.label + ' '))
+                .filter(c => (!py.size || py.has(c.year)) && (!pt.size || pt.has(c.term)))
                 .map(cohort => {
                     const rows = computeCertPeople(appData.attendance, cohort).map(p => ({
                         name: toDisplayName(mostFrequent(p.names)),
@@ -2464,6 +2503,61 @@ function doGet(e) {
                 });
         }
 
+        // CSV / 엑셀 공용: 화면에 보이는 목록 그대로 (필터·검색 적용)
+        function getProgressExportRows() {
+            const search = document.getElementById('adminSearchInput').value || '';
+            const out = [];
+            getCompletionRows(search).forEach(({ cohort, rows }) => rows.forEach(r => out.push([
+                out.length + 1, cohort.year, cohort.term, r.name, r.country, r.school, r.count, cohort.sessions.length,
+                cohort.sessions.filter(n => r.sessions.has(n)).map(n => n === 6 ? 'Townhall' : 'S' + n).join(' '),
+                r.eligible ? 'O' : 'X'
+            ])));
+            return out;
+        }
+
+        // 엑셀(.xlsx) 라이브러리는 버튼을 누를 때만 불러옴
+        let sheetJsPromise = null;
+        function loadSheetJs() {
+            if (window.XLSX) return Promise.resolve(window.XLSX);
+            if (!sheetJsPromise) sheetJsPromise = new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+                s.onload = () => resolve(window.XLSX);
+                s.onerror = () => { sheetJsPromise = null; reject(new Error('Excel library failed to load')); };
+                document.head.appendChild(s);
+            });
+            return sheetJsPromise;
+        }
+
+        async function exportProgressExcel() {
+            try {
+                const XLSX = await loadSheetJs();
+                const rows = getProgressExportRows();
+                const header = ['No', 'Year', 'Cohort', 'Name', 'Country', 'School / Org', 'Sessions Attended', 'Total Sessions', 'Attended Sessions', 'Eligible'];
+                const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
+                ws['!cols'] = [6, 7, 8, 28, 14, 40, 17, 14, 30, 9].map(w => ({ wch: w }));
+                ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: header.length - 1 } }) };
+
+                // 요약 시트: 년도-기수별 인원 / O / X
+                const sum = {};
+                rows.forEach(r => {
+                    const k = r[1] + ' ' + r[2];
+                    sum[k] = sum[k] || [r[1], r[2], 0, 0, 0];
+                    sum[k][2]++; sum[k][r[9] === 'O' ? 3 : 4]++;
+                });
+                const ws2 = XLSX.utils.aoa_to_sheet([['Year', 'Cohort', 'Participants', 'Eligible (O)', 'Not Eligible (X)'], ...Object.values(sum)]);
+                ws2['!cols'] = [8, 8, 13, 13, 16].map(w => ({ wch: w }));
+
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, 'Participant Progress');
+                XLSX.utils.book_append_sheet(wb, ws2, 'Summary');
+                XLSX.writeFile(wb, 'HWPL_08_participant_progress.xlsx');
+                showToast('Excel file downloaded successfully!', 'success');
+            } catch (error) {
+                console.error('Excel export error:', error);
+                showToast('Failed to create the Excel file.', 'error');
+            }
+        }
         function deleteRecord(type, index) {
             if (type === 'attendance') {
                 appData.attendance.splice(index, 1);
@@ -2517,13 +2611,8 @@ function doGet(e) {
                 });
             } else if (currentAdminTab === 'completion') {
                 const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""').replace(/#/g, '＃') + '"';
-                const search = document.getElementById('adminSearchInput').value || '';
                 csvContent += "No,Year,Cohort,Name,Country,School,Sessions_Attended,Total_Sessions,Attended_Sessions,Eligible\n";
-                let count = 1;
-                getCompletionRows(yearFilter, cohortFilter, search).forEach(({ cohort, rows }) => rows.forEach(r => {
-                    const list = cohort.sessions.filter(n => r.sessions.has(n)).map(n => n === 6 ? 'Townhall' : 'S' + n).join(' ');
-                    csvContent += [count++, cohort.year, cohort.term, r.name, r.country, r.school, r.count, cohort.sessions.length, list, r.eligible ? 'O' : 'X'].map(q).join(',') + "\n";
-                }));
+                getProgressExportRows().forEach(row => { csvContent += row.map(q).join(',') + "\n"; });
             }
             const encodedUri = encodeURI(csvContent);
             const link = document.createElement("a");
