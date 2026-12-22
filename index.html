@@ -1098,6 +1098,7 @@ function doGet(e) {
                         <button id="tabAttendanceBtn" onclick="switchAdminTab('attendance')" class="px-4 py-2 rounded-xl text-xs font-bold bg-teal-700 text-white shadow-sm transition-all">Attendance Records</button>
                         <button id="tabMissionsBtn" onclick="switchAdminTab('missions')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">Mission Submissions</button>
                         <button id="tabRsvpBtn" onclick="switchAdminTab('rsvp')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">RSVP Records</button>
+                        <button id="tabCompletionBtn" onclick="switchAdminTab('completion')" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-all">Participant Progress</button>
                     </div>
                     <div class="flex flex-wrap gap-2 w-full lg:w-auto">
                         <div class="w-full sm:w-44">
@@ -1618,16 +1619,48 @@ function doGet(e) {
         // 수료증(Certificate) 로직
         // 기준: Google Sheet "1_2 attendance_teacher" 와 동일한 규칙
         //  1) 사람 = 이름 + 국가 (학교는 식별 키에 넣지 않음 → 학교 표기가 달라도 한 명으로 합산)
-        //  2) 기수별로 따로 판정 (2nd = Aug~Sep, 3rd = Nov~Dec). 서로 다른 기수의 출석은 합산하지 않음
+        //  2) 년도-기수별로 따로 판정. 서로 다른 기수의 출석은 합산하지 않음
         //  3) 같은 기수 안에서 서로 다른 세션 수 >= 4 (같은 세션 중복 제출/Live/Catch-up 은 1회로 계산)
-        //     2nd = Session 1~5, 3rd = Session 1~5 + Townhall(=6번째 세션)
+        //  기수 판별: 출석 기록의 세션 날짜("Nov 7 (Sat) - Session 1 ...")를 아래 일정표(schedule)와 대조
+        //  ※ 새 기수가 시작되면 CERT_COHORTS 맨 위에 추가 (최신 기수가 위). 세션 번호 6 = Townhall
         // ============================================
         const CERT_MIN_SESSIONS = 4;
-        // start: "Nov 7 (Sat) - Session 1 ..." 처럼 세션 문자열의 '월'로 기수 판별 / sessions: 해당 기수의 세션 번호 (6 = Townhall)
         const CERT_COHORTS = [
-            { id: '2026_3rd', label: '2026 3rd', start: /^\s*(nov|dec)/i, sessions: [1, 2, 3, 4, 5, 6], sessionText: 'Session 1–5 + Townhall' },
-            { id: '2026_2nd', label: '2026 2nd', start: /^\s*(aug|sep)/i, sessions: [1, 2, 3, 4, 5], sessionText: 'Session 1–5' }
+            { id: '2026_3rd', year: '2026', term: '3rd', label: '2026 3rd', monthText: 'Nov–Dec', schedule: [
+                ['Nov 7', 1], ['Nov 14', 2], ['Nov 21', 3], ['Nov 28', 4], ['Dec 5', 5], ['Dec 12', 6]
+            ] },
+            { id: '2026_2nd', year: '2026', term: '2nd', label: '2026 2nd', monthText: 'Aug–Sep', schedule: [
+                ['Aug 8', 1], ['Aug 15', 2], ['Aug 22', 3], ['Aug 29', 4], ['Sep 5', 5]
+            ] }
         ];
+        CERT_COHORTS.forEach(c => {
+            c.sessions = c.schedule.map(s => s[1]);
+            c.sessionText = c.sessions.includes(6) ? `Session 1–${c.sessions.length - 1} + Townhall` : `Session 1–${c.sessions.length}`;
+        });
+
+        // "Sept 5 (Sat) - Session 5 ..." → "sep 5"
+        function sessionDateKey(text) {
+            const m = String(text || '').match(/^\s*([a-z]{3})[a-z]*\.?\s+(\d{1,2})\b/i);
+            return m ? m[1].toLowerCase() + ' ' + parseInt(m[2], 10) : '';
+        }
+
+        // 제출 시각 → 년도. 시트의 시각은 월/일이 뒤바뀐 경우가 많아(예: 11월 7일 → "2026-07-11") '년도'만 사용
+        function recordYear(timestamp) {
+            const m = String(timestamp || '').match(/(20\d{2})/);
+            return m ? m[1] : '';
+        }
+
+        // 기록 → { cohort, sessionNo }. 일정표에 없는 날짜는 null.
+        // 같은 날짜를 쓰는 기수가 여럿이면 제출 년도 → 전년도(12월 세션을 다음 해 1월에 제출) 순으로 선택
+        function certSessionOf(a) {
+            const key = sessionDateKey(a.session);
+            if (!key) return null;
+            const hits = [];
+            CERT_COHORTS.forEach(c => c.schedule.forEach(([d, n]) => { if (sessionDateKey(d) === key) hits.push({ cohort: c, sessionNo: n }); }));
+            if (hits.length <= 1) return hits[0] || null;
+            const y = recordYear(a.timestamp);
+            return (y && (hits.find(h => h.cohort.year === y) || hits.find(h => h.cohort.year === String(+y - 1)))) || null;
+        }
         let certCandidates = [];
 
         function normText(s) {
@@ -1660,17 +1693,17 @@ function doGet(e) {
         function computeCertPeople(attendance, cohort) {
             const map = {};
             (attendance || []).forEach(a => {
-                const sessionText = String(a.session || '');
-                if (!cohort.start.test(sessionText)) return;          // 다른 기수 및 기타 제외
-                const m = sessionText.match(/Session\s*([1-5])/i);
-                const sessionNo = m ? parseInt(m[1], 10) : (/townhall/i.test(sessionText) ? 6 : 0);   // 6 = Townhall
-                if (!cohort.sessions.includes(sessionNo)) return;
+                const hit = certSessionOf(a);
+                if (!hit || hit.cohort !== cohort) return;          // 다른 기수 및 일정표에 없는 세션 제외
+                const sessionNo = hit.sessionNo;
                 const name = normText(a.name), country = normText(a.country);
                 if (!name || !country) return;
                 const key = name + '|' + country;
-                if (!map[key]) map[key] = { nameKey: name, country, tokens: name.split(' '), sessions: new Set(), names: [] };
+                if (!map[key]) map[key] = { nameKey: name, country, tokens: name.split(' '), sessions: new Set(), names: [], countries: [], schools: [] };
                 map[key].sessions.add(sessionNo);
                 map[key].names.push(a.name);
+                map[key].countries.push(a.country);
+                map[key].schools.push(a.school);
             });
             return Object.values(map);
         }
@@ -2116,6 +2149,10 @@ function doGet(e) {
             btnAtt.className = tab === 'attendance' ? activeClass : inactiveClass;
             btnMis.className = tab === 'missions' ? activeClass : inactiveClass;
             btnRsvp.className = tab === 'rsvp' ? activeClass : inactiveClass;
+            document.getElementById('tabCompletionBtn').className = tab === 'completion' ? activeClass : inactiveClass;
+            // 수료 현황은 사람 단위 집계라 세션 필터를 쓰지 않음
+            const sessionSel = document.getElementById('adminSessionFilter');
+            if (sessionSel) sessionSel.disabled = tab === 'completion';
 
             if (tab === 'attendance') {
                 header.innerHTML = `
@@ -2151,6 +2188,17 @@ function doGet(e) {
                     <th class="p-4">Referrer</th>
                     <th class="p-4">Timestamp</th>
                     <th class="p-4 text-center">Action</th>
+                `;
+            } else if (tab === 'completion') {
+                header.innerHTML = `
+                    <th class="p-4 w-12">No.</th>
+                    <th class="p-4">Year</th>
+                    <th class="p-4">Cohort</th>
+                    <th class="p-4">Name</th>
+                    <th class="p-4">Country</th>
+                    <th class="p-4">School / Org</th>
+                    <th class="p-4">Sessions Attended</th>
+                    <th class="p-4 text-center">Eligible</th>
                 `;
             }
             filterAdminTable();
@@ -2282,7 +2330,61 @@ function doGet(e) {
                         </td>
                     </tr>
                 `).join('');
+            } else if (currentAdminTab === 'completion') {
+                const groups = getCompletionRows(yearFilter, cohortFilter, search);
+                const total = groups.reduce((n, g) => n + g.rows.length, 0);
+                if (total === 0) {
+                    tbody.innerHTML = `<tr><td colspan="8" class="p-6 text-center text-slate-400">No participants found.</td></tr>`;
+                    return;
+                }
+                let no = 0;
+                tbody.innerHTML = groups.filter(g => g.rows.length).map(g => `
+                    <tr class="bg-teal-50/70">
+                        <td colspan="8" class="px-4 py-2.5 text-[11px] font-extrabold text-teal-900">
+                            <i class="fa-solid fa-users mr-1"></i> ${g.cohort.label} Cohort (${g.cohort.monthText}) —
+                            ${g.rows.length} participants · <span class="text-emerald-700">O ${g.rows.filter(r => r.eligible).length}</span> · <span class="text-rose-600">X ${g.rows.filter(r => !r.eligible).length}</span>
+                            <span class="font-semibold text-teal-700/70">(${CERT_MIN_SESSIONS}+ of ${g.cohort.sessions.length} sessions = O)</span>
+                        </td>
+                    </tr>
+                    ${g.rows.map(r => `
+                    <tr class="hover:bg-slate-50 transition-colors">
+                        <td class="p-4 text-slate-500 font-bold">${++no}</td>
+                        <td class="p-4">${g.cohort.year}</td>
+                        <td class="p-4 font-semibold text-teal-900">${g.cohort.term}</td>
+                        <td class="p-4 font-bold text-slate-900">${escapeHtml(r.name)}</td>
+                        <td class="p-4">${escapeHtml(r.country)}</td>
+                        <td class="p-4">${escapeHtml(r.school)}</td>
+                        <td class="p-4">
+                            <strong class="text-slate-900">${r.count}</strong> <span class="text-slate-400">/ ${g.cohort.sessions.length}</span>
+                            <span class="inline-flex gap-0.5 ml-1">${g.cohort.sessions.map(n => `<span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${r.sessions.has(n) ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-400'}">${n === 6 ? 'TH' : 'S' + n}</span>`).join('')}</span>
+                        </td>
+                        <td class="p-4 text-center">
+                            <span class="inline-block w-7 py-0.5 rounded-lg font-extrabold text-sm ${r.eligible ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-600'}">${r.eligible ? 'O' : 'X'}</span>
+                        </td>
+                    </tr>`).join('')}
+                `).join('');
             }
+        }
+
+        // 년도-기수별 수강자 목록 (수료증 발급과 같은 기준). 최신 기수 → 수료 가능(O) → 수강 횟수 많은 순 → 이름 순
+        function getCompletionRows(yearFilter, cohortFilter, search) {
+            const q = (search || '').toLowerCase();
+            return CERT_COHORTS
+                .filter(c => !yearFilter || c.year === yearFilter)
+                .filter(c => !cohortFilter || cohortFilter.startsWith(c.label + ' '))
+                .map(cohort => {
+                    const rows = computeCertPeople(appData.attendance, cohort).map(p => ({
+                        name: toDisplayName(mostFrequent(p.names)),
+                        country: mostFrequent(p.countries),
+                        school: mostFrequent(p.schools),
+                        sessions: p.sessions,
+                        count: p.sessions.size,
+                        eligible: p.sessions.size >= CERT_MIN_SESSIONS
+                    }))
+                    .filter(r => !q || [r.name, r.country, r.school].some(v => (v || '').toLowerCase().includes(q)))
+                    .sort((a, b) => (b.eligible - a.eligible) || (b.count - a.count) || a.name.localeCompare(b.name));
+                    return { cohort, rows };
+                });
         }
 
         function deleteRecord(type, index) {
@@ -2336,11 +2438,20 @@ function doGet(e) {
                     if (cohortFilter && getCohort(r.session) !== cohortFilter) return;
                     csvContent += `"${count++}","${r.name || ''}","${r.gender || ''}","${r.country || ''}","${r.school || ''}","${r.position || ''}","${r.phone || ''}","${r.email || ''}","${r.referrer || ''}","${r.consent || ''}","${r.timestamp || ''}"\n`;
                 });
+            } else if (currentAdminTab === 'completion') {
+                const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""').replace(/#/g, '＃') + '"';
+                const search = document.getElementById('adminSearchInput').value || '';
+                csvContent += "No,Year,Cohort,Name,Country,School,Sessions_Attended,Total_Sessions,Attended_Sessions,Eligible\n";
+                let count = 1;
+                getCompletionRows(yearFilter, cohortFilter, search).forEach(({ cohort, rows }) => rows.forEach(r => {
+                    const list = cohort.sessions.filter(n => r.sessions.has(n)).map(n => n === 6 ? 'Townhall' : 'S' + n).join(' ');
+                    csvContent += [count++, cohort.year, cohort.term, r.name, r.country, r.school, r.count, cohort.sessions.length, list, r.eligible ? 'O' : 'X'].map(q).join(',') + "\n";
+                }));
             }
             const encodedUri = encodeURI(csvContent);
             const link = document.createElement("a");
             link.setAttribute("href", encodedUri);
-            link.setAttribute("download", `HWPL_08_${currentAdminTab}_records.csv`);
+            link.setAttribute("download", `HWPL_08_${currentAdminTab === 'completion' ? 'participant_progress' : currentAdminTab}_records.csv`);
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
